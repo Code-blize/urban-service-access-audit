@@ -1,8 +1,16 @@
 study_area:
-  name: "Lagos Metropolitan & Peri-Urban Region"
+  country_iso3: "NGA"
+  state_name: "Lagos"
+  crs_geographic: "EPSG:4326"
   crs_projected: "EPSG:32631"      # UTM Zone 31N (meters)
-  h3_resolution: 8                 # ~0.74 km² per hexagon (use 9 for ~0.10 km²)
+  network_buffer_meters: 2000      # Prevent artificial dead-ends at state border
+  h3_resolution: 8
   min_hex_population: 10
+
+data_sources:
+  geoboundaries_api: "https://www.geoboundaries.org/api/current/gbOpen/NGA/ADM2/"
+  worldpop_url: "https://data.worldpop.org/GIS/Population/Global_2015_2030/R2025A/2026/NGA/v1/100m/constrained/nga_pop_2026_CN_100m_R2025A_v1.tif"
+  grid3_url: "https://data.humdata.org/dataset/8fc250b2-5805-4f7a-8818-031efab5b36c/resource/68a37a8f-80ef-4b80-a343-da8bf54c4d62/download/grid3_nga_health_facility_v4.gpkg"
 
 service:
   category: "primary_healthcare"
@@ -11,24 +19,26 @@ service:
   dedup_radius_meters: 50
 
 network:
-  mode: "drive"                    # Options: "walk", "drive"
+  mode: "drive"
   default_speeds_kph:
+    motorway: 65
+    trunk: 55
     primary: 45
     secondary: 35
     tertiary: 25
     residential: 15
     unclassified: 12
-    track: 8                       # Peri-urban unpaved friction penalty
+    track: 8
 
 accessibility:
   max_travel_minutes: 20
-  decay_weights:                   # Step-decay weights for E2SFCA
+  decay_weights:
     "0-10": 1.00
     "10-15": 0.68
     "15-20": 0.22
 
 optimization:
-  model: "MCLP"                    # Maximal Covering Location Problem
-  new_facilities_budget: 3         # Core question: top 3 new facilities
+  model: "MCLP"
+  new_facilities_budget: 3
   service_radius_minutes: 15
-  min_spacing_meters: 1500         # Prevent clustering all 3 sites in one spot
+  min_spacing_meters: 1500
