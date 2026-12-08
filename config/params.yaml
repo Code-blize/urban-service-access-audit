@@ -1,0 +1,34 @@
+study_area:
+  name: "Lagos Metropolitan & Peri-Urban Region"
+  crs_projected: "EPSG:32631"      # UTM Zone 31N (meters)
+  h3_resolution: 8                 # ~0.74 km² per hexagon (use 9 for ~0.10 km²)
+  min_hex_population: 10
+
+service:
+  category: "primary_healthcare"
+  osm_tags:
+    amenity: ["clinic", "hospital", "doctors"]
+  dedup_radius_meters: 50
+
+network:
+  mode: "drive"                    # Options: "walk", "drive"
+  default_speeds_kph:
+    primary: 45
+    secondary: 35
+    tertiary: 25
+    residential: 15
+    unclassified: 12
+    track: 8                       # Peri-urban unpaved friction penalty
+
+accessibility:
+  max_travel_minutes: 20
+  decay_weights:                   # Step-decay weights for E2SFCA
+    "0-10": 1.00
+    "10-15": 0.68
+    "15-20": 0.22
+
+optimization:
+  model: "MCLP"                    # Maximal Covering Location Problem
+  new_facilities_budget: 3         # Core question: top 3 new facilities
+  service_radius_minutes: 15
+  min_spacing_meters: 1500         # Prevent clustering all 3 sites in one spot
