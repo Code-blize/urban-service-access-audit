@@ -23,15 +23,30 @@ def load_config(path: str = "config/params.yaml") -> dict:
 
 
 def download_file(url: str, dest: Path) -> Path:
+    """Atomically download a file via a .part temporary file and verify byte length."""
     if dest.exists() and dest.stat().st_size > 0:
         logger.info(f"Using cached file: {dest}")
         return dest
+
+    tmp_dest = dest.with_suffix(dest.suffix + ".part")
     logger.info(f"Downloading {url} -> {dest}")
-    with requests.get(url, stream=True, timeout=120) as r:
+    with requests.get(url, stream=True, timeout=300) as r:
         r.raise_for_status()
-        with open(dest, "wb") as f:
+        expected_size = int(r.headers.get("Content-Length", 0))
+        downloaded = 0
+        with open(tmp_dest, "wb") as f:
             for chunk in r.iter_content(chunk_size=1024 * 1024):
-                f.write(chunk)
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+
+    if expected_size and downloaded < expected_size:
+        tmp_dest.unlink(missing_ok=True)
+        raise IOError(
+            f"Incomplete download for {dest.name}: got {downloaded:,} of {expected_size:,} bytes."
+        )
+
+    tmp_dest.replace(dest)
     return dest
 
 
@@ -41,24 +56,21 @@ def ingest_boundaries(cfg: dict) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     geojson_path = download_file(meta["gjDownloadURL"], RAW_DIR / "nga_adm2.geojson")
 
     adm2 = gpd.read_file(geojson_path)
-    # Match Lagos LGAs via spatial overlap with OSM Lagos State polygon for 100% accuracy
     state_poly = ox.geocode_to_gdf(f"{cfg['study_area']['state_name']} State, Nigeria")
     state_poly = state_poly.to_crs(adm2.crs)
 
     adm2_proj = adm2.to_crs(cfg["study_area"]["crs_projected"])
     state_proj = state_poly.to_crs(cfg["study_area"]["crs_projected"])
 
-    # Keep LGAs whose centroid falls inside Lagos State
-    lagos_lgas = adm2_proj[adm2_proj.geometry.centroid.within(state_proj.unary_union)].copy()
+    lagos_lgas = adm2_proj[adm2_proj.geometry.centroid.within(state_proj.union_all())].copy()
     lagos_lgas = lagos_lgas[["shapeName", "shapeID", "geometry"]].rename(
         columns={"shapeName": "lga_name", "shapeID": "lga_id"}
     )
     lagos_lgas = lagos_lgas.reset_index(drop=True)
 
-    # Create buffered state boundary for network extraction
     buf_m = cfg["study_area"]["network_buffer_meters"]
     buffered_state = gpd.GeoDataFrame(
-        geometry=[lagos_lgas.unary_union.buffer(buf_m)],
+        geometry=[lagos_lgas.union_all().buffer(buf_m)],
         crs=cfg["study_area"]["crs_projected"],
     )
 
@@ -68,18 +80,8 @@ def ingest_boundaries(cfg: dict) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     return lagos_lgas, buffered_state
 
 
-def ingest_worldpop(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> Path:
-    """Download WorldPop 100m raster, crop to Lagos State, and reproject to metric CRS."""
-    raw_tif = download_file(
-        cfg["data_sources"]["worldpop_url"], RAW_DIR / "nga_pop_2026_100m.tif"
-    )
-    cropped_wgs84 = RAW_DIR / "lagos_pop_2026_wgs84.tif"
-    out_tif = INTERIM_DIR / "worldpop_lagos_2026_utm31n.tif"
-
-    lagos_wgs84 = lagos_lgas.to_crs("EPSG:4326")
-    geoms = [lagos_wgs84.unary_union.__geo_interface__]
-
-    with rasterio.open(raw_tif) as src:
+def _crop_raster_to_lagos(src_path_or_url: str | Path, geoms: list[dict], dst_path: Path) -> None:
+    with rasterio.open(src_path_or_url) as src:
         out_image, out_transform = mask(src, geoms, crop=True, nodata=0.0)
         out_meta = src.meta.copy()
         out_meta.update(
@@ -92,10 +94,36 @@ def ingest_worldpop(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> Path:
                 "compress": "lzw",
             }
         )
-        with rasterio.open(cropped_wgs84, "w", **out_meta) as dst:
+        with rasterio.open(dst_path, "w", **out_meta) as dst:
             dst.write(out_image)
 
-    # Reproject clipped raster into EPSG:32631
+
+def ingest_worldpop(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> Path:
+    """Crop WorldPop 100m raster to Lagos State and reproject to metric CRS."""
+    url = cfg["data_sources"]["worldpop_url"]
+    raw_tif = RAW_DIR / "nga_pop_2026_100m.tif"
+    cropped_wgs84 = RAW_DIR / "lagos_pop_2026_wgs84.tif"
+    out_tif = INTERIM_DIR / "worldpop_lagos_2026_utm31n.tif"
+
+    lagos_wgs84 = lagos_lgas.to_crs("EPSG:4326")
+    geoms = [lagos_wgs84.union_all().__geo_interface__]
+
+    if not cropped_wgs84.exists() or cropped_wgs84.stat().st_size == 0:
+        try:
+            logger.info("Streaming Lagos window directly from WorldPop GeoTIFF...")
+            _crop_raster_to_lagos(url, geoms, cropped_wgs84)
+        except Exception as exc:
+            logger.warning(f"Remote window crop failed ({exc}); falling back to full download...")
+            if raw_tif.exists():
+                try:
+                    with rasterio.open(raw_tif):
+                        pass
+                except rasterio.errors.RasterioIOError:
+                    logger.warning("Removing corrupted cached raster before re-downloading...")
+                    raw_tif.unlink(missing_ok=True)
+            download_file(url, raw_tif)
+            _crop_raster_to_lagos(raw_tif, geoms, cropped_wgs84)
+
     dst_crs = cfg["study_area"]["crs_projected"]
     with rasterio.open(cropped_wgs84) as src:
         transform, width, height = calculate_default_transform(
@@ -141,9 +169,8 @@ def deduplicate_facilities(gdf: gpd.GeoDataFrame, radius_m: float) -> gpd.GeoDat
 def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """Merge GRID3 v4.0 + OSM health facilities, project to EPSG:32631, and deduplicate."""
     crs_proj = cfg["study_area"]["crs_projected"]
-    state_union = lagos_lgas.unary_union
+    state_union = lagos_lgas.union_all()
 
-    # 1. Load GRID3 Health Facilities v4.0
     gpkg_path = download_file(
         cfg["data_sources"]["grid3_url"], RAW_DIR / "grid3_nga_health_facility_v4.gpkg"
     )
@@ -151,8 +178,21 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
     grid3 = grid3[grid3.geometry.notnull() & ~grid3.geometry.is_empty].to_crs(crs_proj)
     grid3 = grid3[grid3.geometry.within(state_union)].copy()
 
-    name_col = next((c for c in grid3.columns if "name" in c.lower() and "state" not in c.lower() and "lga" not in c.lower() and "ward" not in c.lower()), None)
-    type_col = next((c for c in grid3.columns if "type" in c.lower() or "category" in c.lower() or "level" in c.lower()), None)
+    name_col = next(
+        (
+            c
+            for c in grid3.columns
+            if "name" in c.lower()
+            and "state" not in c.lower()
+            and "lga" not in c.lower()
+            and "ward" not in c.lower()
+        ),
+        None,
+    )
+    type_col = next(
+        (c for c in grid3.columns if "type" in c.lower() or "category" in c.lower() or "level" in c.lower()),
+        None,
+    )
 
     grid3_clean = gpd.GeoDataFrame(
         {
@@ -165,11 +205,10 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
         crs=crs_proj,
     )
 
-    # 2. Load OSM Health Facilities
-    lagos_wgs84_poly = lagos_lgas.to_crs("EPSG:4326").unary_union
+    lagos_wgs84_poly = lagos_lgas.to_crs("EPSG:4326").union_all()
     osm_raw = ox.features_from_polygon(lagos_wgs84_poly, tags=cfg["service"]["osm_tags"])
     osm_proj = osm_raw.to_crs(crs_proj)
-    osm_proj["geometry"] = osm_proj.geometry.centroid  # Convert building footprints to centroids
+    osm_proj["geometry"] = osm_proj.geometry.centroid
     osm_proj = osm_proj[osm_proj.geometry.within(state_union)].copy()
 
     osm_clean = gpd.GeoDataFrame(
@@ -189,8 +228,9 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
     deduped = deduplicate_facilities(combined, radius_m=cfg["service"]["dedup_radius_meters"])
     deduped["facility_id"] = [f"FAC_{i:04d}" for i in range(1, len(deduped) + 1)]
 
-    # Attach LGA name via spatial join
-    deduped = gpd.sjoin(deduped, lagos_lgas[["lga_name", "geometry"]], how="left", predicate="within").drop(columns=["index_right"])
+    deduped = gpd.sjoin(
+        deduped, lagos_lgas[["lga_name", "geometry"]], how="left", predicate="within"
+    ).drop(columns=["index_right"])
 
     out_path = INTERIM_DIR / "facilities.parquet"
     deduped.to_parquet(out_path)
@@ -203,11 +243,10 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
 
 def ingest_road_network(cfg: dict, buffered_state: gpd.GeoDataFrame) -> None:
     """Download driveable road network, keep largest strongly connected component, project & save."""
-    buf_wgs84_poly = buffered_state.to_crs("EPSG:4326").unary_union
+    buf_wgs84_poly = buffered_state.to_crs("EPSG:4326").union_all()
     logger.info("Fetching OSM drive network (this takes 1-3 minutes for Lagos)...")
     G = ox.graph_from_polygon(buf_wgs84_poly, network_type=cfg["network"]["mode"], simplify=True)
 
-    # Retain largest strongly connected component so routing never fails on isolated islands
     G = ox.truncate.largest_component(G, strongly=True)
     G_proj = ox.project_graph(G, to_crs=cfg["study_area"]["crs_projected"])
 
