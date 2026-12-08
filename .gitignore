@@ -1,2 +1,8 @@
 .venv/
 venv/
+
+cache/
+data/raw/*
+!data/raw/.gitkeep
+data/interim/*
+!data/interim/.gitkeep

@@ -1,5 +1,6 @@
 from pathlib import Path
 import logging
+import time
 import requests
 import yaml
 import numpy as np
@@ -9,6 +10,9 @@ import osmnx as ox
 import rasterio
 from rasterio.mask import mask
 from rasterio.warp import calculate_default_transform, reproject, Resampling
+from shapely.geometry import box
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -23,31 +27,69 @@ def load_config(path: str = "config/params.yaml") -> dict:
 
 
 def download_file(url: str, dest: Path) -> Path:
-    """Atomically download a file via a .part temporary file and verify byte length."""
+    """Atomically download a file with TLS handshake resilience, retries, and progress logging."""
     if dest.exists() and dest.stat().st_size > 0:
         logger.info(f"Using cached file: {dest}")
         return dest
 
     tmp_dest = dest.with_suffix(dest.suffix + ".part")
+    resume_pos = tmp_dest.stat().st_size if tmp_dest.exists() else 0
+    headers = {"Range": f"bytes={resume_pos}-"} if resume_pos > 0 else {}
+
+    session = requests.Session()
+    retries = Retry(
+        total=5,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+
     logger.info(f"Downloading {url} -> {dest}")
-    with requests.get(url, stream=True, timeout=300) as r:
+    start_time = time.time()
+
+    with session.get(url, headers=headers, stream=True, timeout=(60, 60)) as r:
         r.raise_for_status()
-        expected_size = int(r.headers.get("Content-Length", 0))
-        downloaded = 0
-        with open(tmp_dest, "wb") as f:
-            for chunk in r.iter_content(chunk_size=1024 * 1024):
+        if r.status_code == 206:
+            mode = "ab"
+            downloaded = resume_pos
+            expected_size = resume_pos + int(r.headers.get("Content-Length", 0))
+        else:
+            mode = "wb"
+            downloaded = 0
+            expected_size = int(r.headers.get("Content-Length", 0))
+
+        last_log_mb = downloaded / (1024 * 1024)
+
+        with open(tmp_dest, mode) as f:
+            for chunk in r.iter_content(chunk_size=512 * 1024):
                 if chunk:
                     f.write(chunk)
                     downloaded += len(chunk)
+                    downloaded_mb = downloaded / (1024 * 1024)
+
+                    if downloaded_mb - last_log_mb >= 10.0:
+                        elapsed = max(time.time() - start_time, 0.1)
+                        speed = (downloaded_mb - (resume_pos / (1024 * 1024))) / elapsed
+                        if expected_size:
+                            total_mb = expected_size / (1024 * 1024)
+                            pct = (downloaded / expected_size) * 100
+                            logger.info(
+                                f"  {dest.name}: {downloaded_mb:.1f} / {total_mb:.1f} MB ({pct:.1f}%) @ {speed:.2f} MB/s"
+                            )
+                        else:
+                            logger.info(f"  {dest.name}: {downloaded_mb:.1f} MB downloaded @ {speed:.2f} MB/s")
+                        last_log_mb = downloaded_mb
 
     if expected_size and downloaded < expected_size:
-        tmp_dest.unlink(missing_ok=True)
         raise IOError(
             f"Incomplete download for {dest.name}: got {downloaded:,} of {expected_size:,} bytes."
         )
 
     tmp_dest.replace(dest)
+    logger.info(f"Completed download: {dest} ({downloaded / (1024 * 1024):.1f} MB)")
     return dest
+
 
 
 def ingest_boundaries(cfg: dict) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
@@ -99,7 +141,7 @@ def _crop_raster_to_lagos(src_path_or_url: str | Path, geoms: list[dict], dst_pa
 
 
 def ingest_worldpop(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> Path:
-    """Crop WorldPop 100m raster to Lagos State and reproject to metric CRS."""
+    """Download WorldPop 100m raster, crop to Lagos State, and reproject to metric CRS."""
     url = cfg["data_sources"]["worldpop_url"]
     raw_tif = RAW_DIR / "nga_pop_2026_100m.tif"
     cropped_wgs84 = RAW_DIR / "lagos_pop_2026_wgs84.tif"
@@ -109,20 +151,16 @@ def ingest_worldpop(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> Path:
     geoms = [lagos_wgs84.union_all().__geo_interface__]
 
     if not cropped_wgs84.exists() or cropped_wgs84.stat().st_size == 0:
-        try:
-            logger.info("Streaming Lagos window directly from WorldPop GeoTIFF...")
-            _crop_raster_to_lagos(url, geoms, cropped_wgs84)
-        except Exception as exc:
-            logger.warning(f"Remote window crop failed ({exc}); falling back to full download...")
-            if raw_tif.exists():
-                try:
-                    with rasterio.open(raw_tif):
-                        pass
-                except rasterio.errors.RasterioIOError:
-                    logger.warning("Removing corrupted cached raster before re-downloading...")
-                    raw_tif.unlink(missing_ok=True)
-            download_file(url, raw_tif)
-            _crop_raster_to_lagos(raw_tif, geoms, cropped_wgs84)
+        if raw_tif.exists():
+            try:
+                with rasterio.open(raw_tif):
+                    pass
+            except rasterio.errors.RasterioIOError:
+                logger.warning("Removing corrupted cached raster before re-downloading...")
+                raw_tif.unlink(missing_ok=True)
+
+        download_file(url, raw_tif)
+        _crop_raster_to_lagos(raw_tif, geoms, cropped_wgs84)
 
     dst_crs = cfg["study_area"]["crs_projected"]
     with rasterio.open(cropped_wgs84) as src:
@@ -170,11 +208,15 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
     """Merge GRID3 v4.0 + OSM health facilities, project to EPSG:32631, and deduplicate."""
     crs_proj = cfg["study_area"]["crs_projected"]
     state_union = lagos_lgas.union_all()
+    lagos_wgs84 = lagos_lgas.to_crs("EPSG:4326")
+    minx, miny, maxx, maxy = lagos_wgs84.total_bounds
 
+    # 1. Load GRID3 Health Facilities v4.0 using spatial bbox filter for instant read
     gpkg_path = download_file(
         cfg["data_sources"]["grid3_url"], RAW_DIR / "grid3_nga_health_facility_v4.gpkg"
     )
-    grid3 = gpd.read_file(gpkg_path)
+    logger.info("Filtering GRID3 facilities to Lagos State...")
+    grid3 = gpd.read_file(gpkg_path, bbox=(minx, miny, maxx, maxy))
     grid3 = grid3[grid3.geometry.notnull() & ~grid3.geometry.is_empty].to_crs(crs_proj)
     grid3 = grid3[grid3.geometry.within(state_union)].copy()
 
@@ -205,8 +247,13 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
         crs=crs_proj,
     )
 
-    lagos_wgs84_poly = lagos_lgas.to_crs("EPSG:4326").union_all()
-    osm_raw = ox.features_from_polygon(lagos_wgs84_poly, tags=cfg["service"]["osm_tags"])
+    # 2. Query OSM using a simple 4-vertex bounding box (avoids Overpass polygon choking)
+    logger.info("Querying Overpass API for OSM health facilities (single bbox request)...")
+    ox.settings.max_query_area_size = 50_000_000_000  # Prevent multi-chunk query splitting
+    ox.settings.requests_timeout = 90
+    bbox_poly = box(minx, miny, maxx, maxy)
+
+    osm_raw = ox.features_from_polygon(bbox_poly, tags=cfg["service"]["osm_tags"])
     osm_proj = osm_raw.to_crs(crs_proj)
     osm_proj["geometry"] = osm_proj.geometry.centroid
     osm_proj = osm_proj[osm_proj.geometry.within(state_union)].copy()
@@ -243,10 +290,17 @@ def ingest_facilities(cfg: dict, lagos_lgas: gpd.GeoDataFrame) -> gpd.GeoDataFra
 
 def ingest_road_network(cfg: dict, buffered_state: gpd.GeoDataFrame) -> None:
     """Download driveable road network, keep largest strongly connected component, project & save."""
-    buf_wgs84_poly = buffered_state.to_crs("EPSG:4326").union_all()
-    logger.info("Fetching OSM drive network (this takes 1-3 minutes for Lagos)...")
-    G = ox.graph_from_polygon(buf_wgs84_poly, network_type=cfg["network"]["mode"], simplify=True)
+    buf_wgs84 = buffered_state.to_crs("EPSG:4326")
+    minx, miny, maxx, maxy = buf_wgs84.total_bounds
+    bbox_poly = box(minx, miny, maxx, maxy)
 
+    ox.settings.max_query_area_size = 50_000_000_000
+    ox.settings.requests_timeout = 180
+
+    logger.info("Fetching OSM drive network via bounding box (1-2 minutes)...")
+    G = ox.graph_from_polygon(bbox_poly, network_type=cfg["network"]["mode"], simplify=True)
+
+    logger.info("Pruning disconnected road islands and projecting to EPSG:32631...")
     G = ox.truncate.largest_component(G, strongly=True)
     G_proj = ox.project_graph(G, to_crs=cfg["study_area"]["crs_projected"])
 
