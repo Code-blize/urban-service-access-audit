@@ -7,16 +7,19 @@ on:
     branches: [main]
 
 jobs:
-  validate:
+  lint-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install runtime & test dependencies
+      - name: Install dependencies
         run: |
-          pip install -r requirements.txt pytest
-      - name: Run spatial artifact & optimization constraint tests
+          pip install -r requirements.txt pytest ruff
+      - name: Lint Python modules with Ruff
+        run: |
+          ruff check src app tests --select E9,F63,F7,F82
+      - name: Run unit tests
         run: |
           pytest -v
