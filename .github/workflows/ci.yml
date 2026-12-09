@@ -16,7 +16,7 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt pytest ruff
+          pip install -r requirements.txt scipy pytest ruff
       - name: Lint Python modules with Ruff
         run: |
           ruff check src app tests --select E9,F63,F7,F82
