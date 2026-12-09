@@ -1,0 +1,19 @@
+.PHONY: setup ingest pipeline app test figures
+
+setup:
+	pip install -e .
+
+ingest:
+	python -m src.ingest
+
+pipeline:
+	python -m src.pipeline
+
+figures:
+	python -m src.visualize
+
+test:
+	pytest -v
+
+app:
+	streamlit run app/streamlit_app.py
