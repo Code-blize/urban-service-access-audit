@@ -1,0 +1,4 @@
+threshold_min,baseline_underserved_pop,newly_covered_pop_3_sites,underserved_reduction_pct,target_lgas,selected_h3_indices
+10,516436.0,30835.0,5.97,Badagry | Eti Osa | Ibeju Lekki,"885891b58dfffff, 88589c8a49fffff, 88589c8533fffff"
+15,210131.0,15905.0,7.57,Apapa | Ibeju Lekki | Kosofe,"88589cd6d3fffff, 88589c8ed9fffff, 88589c9315fffff"
+20,116586.0,8027.0,6.89,Ibeju Lekki | Apapa | Kosofe,"88589ca64dfffff, 88589cd6d3fffff, 88589c9303fffff"
