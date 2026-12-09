@@ -1,0 +1,50 @@
+/* Executive KPI cards & layout polish */
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+    max-width: 1380px;
+}
+
+.kpi-card {
+    background: linear-gradient(135deg, rgba(30, 41, 59, 0.85), rgba(15, 23, 42, 0.95));
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 10px;
+    padding: 1rem 1.15rem;
+    margin-bottom: 0.75rem;
+}
+
+.kpi-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #94a3b8;
+    margin-bottom: 0.25rem;
+}
+
+.kpi-value {
+    font-size: 1.55rem;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.2;
+}
+
+.kpi-delta {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: #34d399;
+    margin-top: 0.25rem;
+}
+
+.kpi-delta-warn {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: #fbbf24;
+    margin-top: 0.25rem;
+}
+
+.section-caption {
+    font-size: 0.92rem;
+    color: #cbd5e1;
+    margin-bottom: 0.8rem;
+}
