@@ -1,0 +1,5 @@
+threshold_min,euclidean_radius_km,network_area_km2,euclidean_area_km2,area_overestimation_pct,network_covered_pop,euclidean_covered_pop,network_coverage_pct,euclidean_coverage_pct,pop_overestimation_pct
+10,2.83,1523.51,2664.07,74.86,12649093.0,13061009.0,95.67,98.78,3.26
+15,4.25,1602.77,3083.92,92.41,12700657.0,13090083.0,96.06,99.0,3.07
+20,5.66,1634.81,3319.82,103.07,12707552.0,13098055.0,96.11,99.06,3.07
+30,8.49,1660.33,3497.56,110.65,12711113.0,13101097.0,96.13,99.08,3.07
