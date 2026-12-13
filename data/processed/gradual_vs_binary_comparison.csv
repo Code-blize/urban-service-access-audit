@@ -1,0 +1,5 @@
+model_variant,spacing_enforced,target_lgas,selected_h3,min_pairwise_dist_m,spacing_bound,strict_15min_pop,bucket_15_20min_partial_pop,decay_weighted_pop_score
+"Binary MCLP (15-min cliff, 1.5km spacing)",True,Apapa | Ibeju Lekki | Kosofe,"88589cd6d3fffff, 88589c8ed9fffff, 88589c9315fffff",22438.4,False,15905.0,0.0,
+"Binary MCLP (15-min cliff, NO spacing)",False,Apapa | Ibeju Lekki | Kosofe,"88589cd6d3fffff, 88589c8ed9fffff, 88589c9315fffff",22438.4,False,15905.0,0.0,
+Multi-Bucket Step-Decay MCLP (1.5km spacing),True,Ibeju Lekki | Apapa | Eti Osa,"88589c8ed9fffff, 88589cd6d3fffff, 88589c853dfffff",2354.0,False,15837.0,320.0,10947.0
+Multi-Bucket Step-Decay MCLP (NO spacing),False,Ibeju Lekki | Apapa | Eti Osa,"88589c8ed9fffff, 88589cd6d3fffff, 88589c853dfffff",2354.0,False,15837.0,320.0,10947.0
