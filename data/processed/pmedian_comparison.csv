@@ -1,0 +1,3 @@
+variant,target_lgas,selected_h3,min_pairwise_dist_m,spacing_bound,strict_15min_pop,post_underserved_mean_min,mean_drive_reduction_min
+Underserved P-Median (1.5km spacing),Ibeju Lekki | Epe | Ibeju Lekki,"88589ca64dfffff, 88589c8429fffff, 88589c8ed9fffff",5662.7,False,8539.0,26.08,1.51
+Underserved P-Median (NO spacing),Ibeju Lekki | Epe | Ibeju Lekki,"88589ca64dfffff, 88589c8429fffff, 88589c8ed9fffff",5662.7,False,8539.0,26.08,1.51
